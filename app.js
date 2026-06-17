@@ -1,5 +1,5 @@
 // ═══════════════════════════════════
-// Zaaach's Planner — 浏览器版 v3.3.4
+// Zaaach's Planner — 浏览器版 v3.5.1
 // 数据层: IndexedDB | 图表: Canvas | 存储: 浏览器本地
 // ═══════════════════════════════════
 
@@ -132,8 +132,8 @@ const DB = {
 
 // ── 工具函数 ──
 const U = {
-  todayStr() { return new Date().toISOString().slice(0, 10); },
-  dateStr(d) { const dt = new Date(d); return dt.toISOString().slice(0, 10); },
+  todayStr() { return this.dateStr(new Date()); },
+  dateStr(d) { const dt = new Date(d); const y = dt.getFullYear(); const m = String(dt.getMonth() + 1).padStart(2, '0'); const day = String(dt.getDate()).padStart(2, '0'); return `${y}-${m}-${day}`; },
   fmtShort(d) { const dt = new Date(d); return (dt.getMonth()+1)+'月'+dt.getDate()+'日'; },
   fmtFull(d) { const dt = new Date(d); return dt.getFullYear()+'年'+(dt.getMonth()+1)+'月'+dt.getDate()+'日'; },
   fmtTime(d) { const dt = new Date(d); return String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0'); },
@@ -478,7 +478,8 @@ const App = {
   page: 'today',
   monthOffset: 0,
   selDate: new Date(),
-  expPeriod: 'month',
+  expPeriod: 'day',
+  _periodLabels: { day:'日', week:'周', month:'月', quarter:'季', year:'年' },
   expCat: null,
   _trendVisible: {},
 
@@ -501,7 +502,7 @@ const App = {
     const c = document.getElementById('page-container');
     switch(page) {
       case 'today': c.innerHTML = await this.renderToday(); break;
-      case 'calendar': c.innerHTML = this.renderCalendar(); this.renderCalGrid(); this.loadCalEvents(); this.loadAnniversaries(); break;
+      case 'calendar': c.innerHTML = this.renderCalendar(); this.renderCalGrid(); this.loadCalEvents(); this.loadAnniversaries(); this.loadDayExpenses(); this.loadMonthExpenseStats(); break;
       case 'expenses': c.innerHTML = await this.renderExpenses(); setTimeout(() => { this.renderCharts(); this.renderAACard(); }, 150); break;
       case 'plans': c.innerHTML = await this.renderPlans(); break;
       case 'subscriptions': c.innerHTML = await this.renderSubscriptions(); break;
@@ -625,6 +626,16 @@ const App = {
             <div id="cal-ann-list"></div>
           </div>
         </div>
+      </div>
+      <!-- 选中日期支出明细 -->
+      <div class="card" id="cal-exp-card" style="margin-top:16px">
+        <div class="card-header" id="cal-exp-label">💰 当日支出</div>
+        <div id="cal-exp-list"></div>
+      </div>
+      <!-- 本月支出统计 -->
+      <div class="card" id="cal-month-exp-card" style="margin-top:12px">
+        <div class="card-header">📊 ${U.fmtYearMonth(cm)} 支出统计</div>
+        <div id="cal-month-exp-stats"></div>
       </div>`;
   },
 
@@ -701,6 +712,7 @@ const App = {
     if (lbl) lbl.innerHTML = '📆 ' + U.fmtFull(this.selDate) + ' · ' + Lunar.getYearName(this.selDate.getFullYear());
     this.renderCalGrid();
     await this.loadCalEvents();
+    await this.loadDayExpenses();
   },
 
   changeMonth(d) { this.monthOffset += d; this.navTo('calendar'); },
@@ -783,6 +795,71 @@ const App = {
         return `<div class="anniversary-item"><span class="anniversary-dot ${dotCls}"></span><span style="flex:1">${icon} ${U.esc(a.title)}</span><span style="font-size:11px;color:var(--text-secondary)">${a._label}</span></div>`;
       }).join('');
     }
+  },
+
+  // 选中日期的支出明细（含记录时间）
+  async loadDayExpenses() {
+    const list = document.getElementById('cal-exp-list');
+    const label = document.getElementById('cal-exp-label');
+    if (!list || !label) return;
+    const ds = U.dateStr(this.selDate);
+    const exps = await DB.getExpenses({ startDate: ds, endDate: ds });
+    // 按记录时间排序
+    exps.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    const total = exps.reduce((s, e) => s + e.amount, 0);
+    label.innerHTML = `💰 ${U.fmtFull(this.selDate)} · 支出 ¥${total.toFixed(2)}`;
+
+    if (exps.length === 0) {
+      list.innerHTML = '<div class="empty-state"><p>当天暂无支出记录</p></div>';
+      return;
+    }
+    list.innerHTML = exps.map(e => {
+      const timeStr = e.created_at ? U.fmtTime(e.created_at) : '--:--';
+      return `<div class="cal-exp-item">
+        <span class="cal-exp-time">${timeStr}</span>
+        <span class="cal-exp-icon" style="background:${U.getColor(e.category)}">${U.getIcon(e.category)}</span>
+        <span class="cal-exp-cat">${U.esc(e.category)}</span>
+        <span class="cal-exp-note">${U.esc(e.note || '')}${e.is_split ? ' 🔗' : ''}</span>
+        <span class="cal-exp-amt">¥${e.amount.toFixed(2)}</span>
+        <button class="btn btn-secondary btn-small" onclick="App.showExpModal(${e.id})" title="编辑">✏️</button>
+        <button class="btn btn-danger btn-small" onclick="App.delExp(${e.id});setTimeout(()=>App.loadDayExpenses(),300)" title="删除">🗑</button>
+      </div>`;
+    }).join('');
+  },
+
+  // 本月支出统计（分类汇总）
+  async loadMonthExpenseStats() {
+    const container = document.getElementById('cal-month-exp-stats');
+    if (!container) return;
+    const cm = new Date(new Date().getFullYear(), new Date().getMonth() + this.monthOffset, 1);
+    const startDate = U.dateStr(new Date(cm.getFullYear(), cm.getMonth(), 1));
+    const endDate = U.dateStr(new Date(cm.getFullYear(), cm.getMonth() + 1, 0));
+    const exps = await DB.getExpenses({ startDate, endDate });
+    const total = exps.reduce((s, e) => s + e.amount, 0);
+
+    // 分类统计
+    const catMap = {};
+    exps.forEach(e => { catMap[e.category] = (catMap[e.category] || 0) + e.amount; });
+    const catSorted = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
+
+    if (catSorted.length === 0) {
+      container.innerHTML = '<div class="empty-state"><p>本月暂无支出</p></div>';
+      return;
+    }
+
+    const maxVal = catSorted[0][1];
+    container.innerHTML = `
+      <div style="font-size:22px;font-weight:700;margin-bottom:12px">¥${total.toFixed(2)} <span style="font-size:12px;color:var(--text-secondary);font-weight:400">共 ${exps.length} 笔</span></div>
+      ${catSorted.map(([cat, val]) => {
+        const pct = total > 0 ? Math.round(val / total * 100) : 0;
+        return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;cursor:pointer;padding:2px 4px;border-radius:4px" onclick="App.setCat('${U.escJS(cat)}')" onmouseover="this.style.background='var(--bg-secondary)'" onmouseout="this.style.background=''">
+          <span style="width:60px;flex-shrink:0">${U.getIcon(cat)} ${U.esc(cat)}</span>
+          <div style="flex:1;height:6px;background:var(--bg-secondary);border-radius:3px;overflow:hidden"><div style="height:100%;width:${pct}%;background:${U.getColor(cat)};border-radius:3px;transition:width .3s"></div></div>
+          <span style="width:70px;text-align:right;flex-shrink:0;font-weight:600">¥${val.toFixed(0)}</span>
+          <span style="width:36px;text-align:right;flex-shrink:0;color:var(--text-tertiary);font-size:11px">${pct}%</span>
+        </div>`;
+      }).join('')}
+    `;
   },
 
   // 纪念日弹窗
@@ -929,22 +1006,92 @@ const App = {
   async delCalEvent(id){if(!confirm('确定删除？'))return;await DB.del('calendar_events',id);U.toast('已删除');this.renderCalGrid();await this.loadCalEvents();},
 
   // ═══════════ 记账 — 新版分账 UI ═══════════
+  // 将支出按日期分组，日内按 created_at 排序
+  _groupExpensesByDate(exps) {
+    const groups = new Map();
+    exps.forEach(e => {
+      if (!groups.has(e.date)) groups.set(e.date, []);
+      groups.get(e.date).push(e);
+    });
+    // 每组内按记录时间升序
+    for (const arr of groups.values()) {
+      arr.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    }
+    // 日期升序
+    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  },
+
+  // 渲染单条支出
+  _renderExpenseRow(e, showTime) {
+    const timeStr = showTime && e.created_at ? `<span class="exp-item-time">${U.fmtTime(e.created_at)}</span>` : '';
+    return `<div class="expense-item-row">
+      ${timeStr}
+      <div class="expense-icon" style="background:${U.getColor(e.category)}">${U.getIcon(e.category)}</div>
+      <div class="expense-detail"><div class="cat">${U.esc(e.category)}${e.is_split?' 🔗':''}</div><div class="note">${U.esc(e.note||'')}${e.split_total?' · 总¥'+e.split_total.toFixed(2):''}</div></div>
+      <div class="expense-amount">¥${e.amount.toFixed(2)}</div>
+      ${!e.is_split?`<button class="btn btn-secondary btn-small" style="color:var(--primary);border-color:var(--primary-light)" onclick="App.showExpModalWithSplit(${e.id})">分账</button>`:''}
+      <button class="btn btn-secondary btn-small" onclick="App.showExpModal(${e.id})">编辑</button>
+      <button class="btn btn-danger btn-small" onclick="App.delExp(${e.id})">删除</button>
+    </div>`;
+  },
+
   async renderExpenses() {
-    const periods=['日','周','月','季','年'];
+    const periods=Object.entries(this._periodLabels); // [['day','日'],['week','周'],...]
     const {start,end}=U.getPeriodRange(this.expPeriod);
     const exps=await DB.getExpenses({startDate:start,endDate:end,category:this.expCat});
     const total=exps.reduce((s,e)=>s+e.amount,0);
+
+    // 构建按日/月分组的支出明细 HTML
+    let listHtml = '';
+    if (exps.length === 0) {
+      listHtml = '<div class="empty-state"><p>暂无记录</p></div>';
+    } else if (this.expPeriod === 'year') {
+      // 年视图：按12个月分组 → 月内按天分组
+      const monthGroups = new Map();
+      exps.forEach(e => {
+        const m = e.date.substring(0, 7); // '2026-06'
+        if (!monthGroups.has(m)) monthGroups.set(m, []);
+        monthGroups.get(m).push(e);
+      });
+      const sortedMonths = [...monthGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      for (const [monthKey, monthExps] of sortedMonths) {
+        const monthTotal = monthExps.reduce((s, e) => s + e.amount, 0);
+        const [y, m] = monthKey.split('-');
+        listHtml += `<div class="month-group-header">📅 ${parseInt(m)}月 · 合计 ¥${monthTotal.toFixed(2)} <span style="font-weight:400;font-size:12px;color:var(--text-secondary)">${monthExps.length}笔</span></div>`;
+        const dayGroups = this._groupExpensesByDate(monthExps);
+        for (const [date, dayExps] of dayGroups) {
+          const dayTotal = dayExps.reduce((s, e) => s + e.amount, 0);
+          const dt = new Date(date + 'T00:00:00');
+          listHtml += `<div class="day-group-header">📅 ${U.fmtShort(dt)} ${U.weekdayCN(dt)} · ¥${dayTotal.toFixed(2)}</div>`;
+          listHtml += dayExps.map(e => this._renderExpenseRow(e, true)).join('');
+        }
+      }
+    } else if (this.expPeriod === 'day') {
+      // 日视图：不分组，仅按时间排列
+      const sorted = [...exps].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+      listHtml = sorted.map(e => this._renderExpenseRow(e, true)).join('');
+    } else {
+      // 周/月/季视图：按天分组
+      const dayGroups = this._groupExpensesByDate(exps);
+      for (const [date, dayExps] of dayGroups) {
+        const dayTotal = dayExps.reduce((s, e) => s + e.amount, 0);
+        const dt = new Date(date + 'T00:00:00');
+        listHtml += `<div class="day-group-header">📅 ${U.fmtShort(dt)} ${U.weekdayCN(dt)} · ¥${dayTotal.toFixed(2)}</div>`;
+        listHtml += dayExps.map(e => this._renderExpenseRow(e, true)).join('');
+      }
+    }
+
     return `
       <div class="page-title">记账</div>
-      <div class="period-bar">${periods.map(p=>`<button class="period-btn${p===this.expPeriod?' active':''}" onclick="App.setPeriod('${p}')">${p}</button>`).join('')}</div>
-      <div class="summary-bar"><div><div class="summary-label">本${this.expPeriod}支出</div><div class="summary-amount">¥${total.toFixed(2)}</div></div><button class="btn btn-primary" onclick="App.showExpModal()">+ 记一笔</button></div>
+      <div class="period-bar">${periods.map(([key,label])=>`<button class="period-btn${key===this.expPeriod?' active':''}" onclick="App.setPeriod('${key}')">${label}</button>`).join('')}</div>
+      <div class="summary-bar"><div><div class="summary-label">本${this._periodLabels[this.expPeriod]}支出</div><div class="summary-amount">¥${total.toFixed(2)}</div></div><button class="btn btn-primary" onclick="App.showExpModal()">+ 记一笔</button></div>
       <div class="charts-row">
         <div class="card"><div class="card-header">支出分类占比</div><canvas id="pie-chart" style="width:100%"></canvas></div>
         <div class="card"><div class="card-header">支出趋势</div><div id="trend-toggles" class="trend-toggles"></div><canvas id="trend-chart" style="width:100%"></canvas></div>
       </div>
       <div class="chip-row"><span class="chip${!this.expCat?' active':''}" onclick="App.setCat(null)">全部</span>${U.categories.map(c=>`<span class="chip${c===this.expCat?' active':''}" onclick="App.setCat('${c}')"><span class="chip-dot" style="background:${U.getColor(c)}"></span>${c}</span>`).join('')}</div>
       <div class="card"><div class="card-header">支出明细 (${exps.length} 条)</div>
-        ${exps.length===0?'<div class="empty-state"><p>暂无记录</p></div>':exps.map(e=>`<div class="expense-item-row"><div class="expense-icon" style="background:${U.getColor(e.category)}">${U.getIcon(e.category)}</div><div class="expense-detail"><div class="cat">${U.esc(e.category)}${e.is_split?' 🔗':''}</div><div class="note">${U.fmtShort(e.date)} ${U.esc(e.note||'')}${e.split_total?' · 总¥'+e.split_total.toFixed(2):''}</div></div><div class="expense-amount">¥${e.amount.toFixed(2)}</div>${!e.is_split?`<button class="btn btn-secondary btn-small" style="color:var(--primary);border-color:var(--primary-light)" onclick="App.showExpModalWithSplit(${e.id})">分账</button>`:''}<button class="btn btn-secondary btn-small" onclick="App.showExpModal(${e.id})">编辑</button><button class="btn btn-danger btn-small" onclick="App.delExp(${e.id})">删除</button></div>`).join('')}
+        ${listHtml}
       </div>
       <div id="aa-card-container"></div>`;
   },
@@ -969,11 +1116,8 @@ const App = {
     let cur = new Date(s);
     switch (period) {
       case 'day':
-        for (let h = 0; h < 24; h += 4) {
-          const blockS = new Date(s.getFullYear(), s.getMonth(), s.getDate(), h, 0, 0);
-          const blockE = new Date(s.getFullYear(), s.getMonth(), s.getDate(), h + 3, 59, 59);
-          intervals.push({ label: h + ':00', start: U.dateStr(blockS), end: U.dateStr(blockE) });
-        }
+        // 单日无子区间，整体一块
+        intervals.push({ label: '今日', start: startStr, end: endStr });
         break;
       case 'week':
         for (let i = 0; i < 7; i++) {
@@ -1652,6 +1796,8 @@ const App = {
 
   _cycleLabels: { weekly:'周', monthly:'月', quarterly:'季', yearly:'年' },
   _cycleMult: { weekly: 4.33, monthly: 1, quarterly: 1/3, yearly: 1/12 },
+  _subCategoryMap: { '音乐':'娱乐', '视频':'娱乐', 'AI':'教育', '云服务':'其他' },
+  _mapSubCategory(cat) { return this._subCategoryMap[cat] || '其他'; },
 
   _nextPaymentDate(startDate, cycle, fromDate) {
     if (!fromDate) return startDate; // initial
@@ -1684,13 +1830,12 @@ const App = {
   // 回填从起始日到今天的全部历史账单
   async _backfillSubPayments(startDate, cycle, amount, name, category) {
     const today = U.todayStr();
-    const catMap = { '音乐':'娱乐', '视频':'娱乐', 'AI':'教育', '云服务':'其他' };
     let d = startDate;
     let safety = 0;
     let count = 0;
     while (d <= today && safety < 500) {
       await DB.add('expenses', {
-        amount, category: catMap[category] || '其他', date: d,
+        amount, category: this._mapSubCategory(category), date: d,
         note: '自动: ' + name + ' (' + cycle + ')',
         is_split: false, split_total: null, created_at: new Date().toISOString()
       });
@@ -1788,7 +1933,7 @@ const App = {
     if(!s)return;
     // 创建支出记录
     await DB.add('expenses',{
-      amount:s.amount, category:s.category==='AI'?'教育':s.category==='音乐'?'娱乐':s.category==='视频'?'娱乐':'其他',
+      amount:s.amount, category:this._mapSubCategory(s.category),
       date:s.next_payment||U.todayStr(), note:'订阅: '+s.name+' ('+s.cycle+')',
       is_split:false, split_total:null, created_at:new Date().toISOString()
     });
@@ -1939,17 +2084,19 @@ const App = {
     for(const s of subs){
       if(!s.next_payment||s.next_payment>today)continue;
       if(s.auto_renew){
-        // 自动计入支出
-        const catMap={音乐:'娱乐',视频:'娱乐',AI:'教育',云服务:'其他'};
-        await DB.add('expenses',{
-          amount:s.amount,category:catMap[s.category]||'其他',date:s.next_payment,
-          note:'自动: '+s.name+' ('+s.cycle+')',
-          is_split:false,split_total:null,created_at:new Date().toISOString()
-        });
-        // 递推 next_payment
-        const next=this._nextPaymentDate(s.start_date,s.cycle,s.next_payment);
-        await DB.put('subscriptions',{...s,next_payment:next});
-        autoAdded++;
+        // 逐笔补齐从 next_payment 到今天的全部遗漏账单
+        let safety=0;
+        while(s.next_payment<=today&&safety<500){
+          await DB.add('expenses',{
+            amount:s.amount,category:this._mapSubCategory(s.category),date:s.next_payment,
+            note:'自动: '+s.name+' ('+s.cycle+')',
+            is_split:false,split_total:null,created_at:new Date().toISOString()
+          });
+          s.next_payment=this._nextPaymentDate(s.start_date,s.cycle,s.next_payment);
+          autoAdded++;
+          safety++;
+        }
+        await DB.put('subscriptions',s);
       }
     }
     if(autoAdded>0)console.log('自动计入 '+autoAdded+' 笔订阅支出');
