@@ -97,7 +97,11 @@ body {
 .form-input:focus { outline: none; border-color: var(--primary); }
 textarea.form-input { resize: vertical; min-height: 60px; }
 select.form-input { cursor: pointer; background: var(--bg); }
-input[type="date"], input[type="time"] { max-width: 100%; }
+input[type="date"], input[type="time"] { max-width: 100%; min-width: 0; }
+/* iOS Safari: prevent native date/time styling from breaking form consistency */
+@supports (-webkit-touch-callout: none) {
+  input[type="date"], input[type="time"] { -webkit-appearance: none; min-height: 36px; }
+}
 
 /* 模态框 */
 .modal-overlay {
@@ -292,39 +296,57 @@ input[type="date"], input[type="time"] { max-width: 100%; }
 .setting-right:hover { color: var(--text); }
 
 /* ═══════════ 日历页 ═══════════ */
-.calendar-layout { display: flex; gap: 20px; align-items: flex-start; }
-.cal-left { flex: 0 0 auto; min-width: 280px; max-width: 340px; }
-.cal-right { flex: 1; min-width: 240px; }
+.calendar-layout { display: flex; gap: 20px; align-items: stretch; }
+.cal-left { flex: 0 0 auto; min-width: 280px; max-width: 340px; display: flex; flex-direction: column; }
+.cal-left > .card { flex: 1; }
+.cal-right { flex: 1; min-width: 240px; display: flex; flex-direction: column; }
+.cal-right > .card:first-child { flex: 1; }
 
 .cal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .cal-nav-btn { border: none; background: none; font-size: 20px; cursor: pointer; color: var(--text); padding: 4px 10px; }
 .cal-nav-btn:hover { color: var(--primary); }
 .cal-month-title { font-size: 15px; font-weight: 600; }
 
-.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 1px; text-align: center; margin-bottom: 10px; }
-.cal-day-header { font-size: 10px; color: var(--text-secondary); padding: 4px 0; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 1px; text-align: center; margin-bottom: 10px; }
+.cal-day-header { font-size: 10px; color: var(--text-secondary); padding: 4px 0 6px; }
 .cal-day {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: 0; padding: 1px 0 3px; cursor: pointer; min-height: 48px;
+}
+/* Apple-style circle: wraps date number + lunar text */
+.cal-day-pill {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 1px; padding: 2px 0; cursor: pointer; position: relative;
-  min-height: 42px;
+  border-radius: 50%; padding: 4px 0; min-width: 38px; min-height: 38px;
+  transition: all .15s; gap: 1px;
 }
-.cal-day:hover .cal-day-inner { background: var(--bg-secondary); }
-.cal-day-inner {
-  width: 28px; height: 28px; border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 12px; transition: all .15s;
+.cal-day:hover .cal-day-pill { background: var(--bg-secondary); }
+.cal-num { font-size: 13px; font-weight: 500; line-height: 1.2; color: var(--text); }
+.cal-lunar { font-size: 9px; line-height: 1.1; color: var(--text-tertiary); white-space: nowrap; }
+.cal-lunar.festival { color: var(--accent); font-weight: 600; }
+
+/* Today: pill gets blue background, white text */
+.cal-day.today .cal-day-pill {
+  background: var(--primary); font-weight: 700;
+  box-shadow: 0 2px 8px rgba(107,143,168,0.30);
 }
-.cal-day.today .cal-day-inner { font-weight: 700; color: var(--primary-dark); box-shadow: 0 0 8px rgba(107,143,168,0.40); }
-.cal-day.selected .cal-day-inner { background: var(--primary); color: #fff; font-weight: 600; }
-.cal-day.other-month .cal-day-inner { color: var(--text-tertiary); }
-.lunar-text { font-size: 9px; color: var(--text-tertiary); line-height: 1; white-space: nowrap; }
-.lunar-text.festival { color: var(--accent); }
+.cal-day.today .cal-num { color: #fff; font-weight: 700; }
+.cal-day.today .cal-lunar { color: rgba(255,255,255,0.85); }
+.cal-day.today .cal-lunar.festival { color: #fff; }
+
+/* Selected (clicked) day */
+.cal-day.selected .cal-day-pill { background: var(--primary-dark); }
+.cal-day.selected .cal-num { color: #fff; font-weight: 700; }
+.cal-day.selected .cal-lunar { color: rgba(255,255,255,0.85); }
+
+/* Event dots below pill */
 .cal-dot {
   width: 4px; height: 4px; background: var(--primary); border-radius: 50%;
-  position: absolute; bottom: 1px;
+  margin-top: 1px; flex-shrink: 0;
 }
-.cal-dot.anniversary { background: #E8A87C; }
-.cal-day.selected .cal-dot { background: #fff; }
+.cal-dot.anniversary { background: var(--accent); }
+.cal-day.selected .cal-dot { background: rgba(255,255,255,0.7); }
+.cal-day.today .cal-dot { background: var(--primary); }
+.cal-day.today .cal-dot.anniversary { background: var(--accent); }
 
 /* 纪念日条目 */
 .anniversary-item {
@@ -381,6 +403,30 @@ input[type="date"], input[type="time"] { max-width: 100%; }
   background: transparent; transition: all .15s; white-space: nowrap;
 }
 .upgrade-btn:hover { background: var(--primary); color: #fff; }
+
+/* ═══════════ 订阅管理页 ═══════════ */
+.sub-overview { background: linear-gradient(135deg, var(--primary), var(--primary-dark)); color: #fff; }
+.sub-overview .ov-num { font-size: 28px; font-weight: 700; color: #fff; }
+.sub-overview .ov-label { font-size: 11px; opacity: 0.85; }
+.overview-row { display: flex; gap: 16px; justify-content: space-around; text-align: center; }
+.overview-item { flex: 1; }
+
+.sub-item {
+  display: flex; align-items: center; gap: 10px; padding: 10px 8px;
+  border-bottom: 1px solid var(--bg-secondary); flex-wrap: wrap;
+}
+.sub-item:last-child { border-bottom: none; }
+.sub-item.due { background: #FFF8F0; border-radius: 6px; padding: 10px; }
+.sub-icon { font-size: 22px; flex-shrink: 0; width: 32px; text-align: center; }
+.sub-info { flex: 1; min-width: 120px; }
+.sub-name { font-size: 13px; font-weight: 600; }
+.sub-detail { font-size: 11px; color: var(--text-secondary); margin-top: 1px; }
+.sub-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
+/* ═══════════ 可折叠列表 ═══════════ */
+.setting-list-wrap.collapsed .setting-item { display: none; }
+.setting-list-toggle { font-size: 11px; cursor: pointer; color: var(--primary); margin-left: auto; white-space: nowrap; user-select: none; }
+.setting-list-toggle:hover { opacity: 0.7; }
 
 /* ═══════════ 主题选择器 ═══════════ */
 .theme-grid { display: flex; gap: 12px; flex-wrap: wrap; }

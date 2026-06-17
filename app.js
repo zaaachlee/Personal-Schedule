@@ -1,5 +1,5 @@
 // ═══════════════════════════════════
-// Zaaach's Planner — 浏览器版 v3.2.1
+// Zaaach's Planner — 浏览器版 v3.3.4
 // 数据层: IndexedDB | 图表: Canvas | 存储: 浏览器本地
 // ═══════════════════════════════════
 
@@ -26,7 +26,7 @@ const DB = {
 
   async open() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('zaachs-planner', 3);
+      const req = indexedDB.open('zaachs-planner', 4);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
         if (!db.objectStoreNames.contains('expenses')) {
@@ -55,6 +55,14 @@ const DB = {
         if (!db.objectStoreNames.contains('goal_updates')) {
           const gu = db.createObjectStore('goal_updates', { keyPath: 'id', autoIncrement: true });
           gu.createIndex('goal_id', 'goal_id', { unique: false });
+        }
+        // v4: 订阅管理 + API 钱包
+        if (!db.objectStoreNames.contains('subscriptions')) {
+          const sub = db.createObjectStore('subscriptions', { keyPath: 'id', autoIncrement: true });
+          sub.createIndex('next_payment', 'next_payment', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('api_wallets')) {
+          db.createObjectStore('api_wallets', { keyPath: 'id', autoIncrement: true });
         }
       };
       req.onsuccess = (e) => { this._db = e.target.result; resolve(); };
@@ -477,6 +485,7 @@ const App = {
   async init() {
     await DB.open();
     this.bindNav();
+    this.checkSubscriptions(); // 检查订阅到期（后台静默）
     await this.navTo('today');
   },
 
@@ -495,7 +504,8 @@ const App = {
       case 'calendar': c.innerHTML = this.renderCalendar(); this.renderCalGrid(); this.loadCalEvents(); this.loadAnniversaries(); break;
       case 'expenses': c.innerHTML = await this.renderExpenses(); setTimeout(() => { this.renderCharts(); this.renderAACard(); }, 150); break;
       case 'plans': c.innerHTML = await this.renderPlans(); break;
-      case 'settings': c.innerHTML = this.renderSettings(); break;
+      case 'subscriptions': c.innerHTML = await this.renderSubscriptions(); break;
+      case 'settings': c.innerHTML = await this.renderSettings(); break;
     }
   },
 
@@ -640,7 +650,7 @@ const App = {
       if (today && !sel) cls += ' today';
       const lunar = Lunar.formatLunar(dt);
       const isFest = Lunar.getFestival(Lunar.solarToLunar(dt).month, Lunar.solarToLunar(dt).day) !== '';
-      h += `<div class="${cls}" data-date="${ds}" onclick="App.clickDay('${ds}')"><span class="cal-day-inner">${d}</span><span class="lunar-text${isFest?' festival':''}">${lunar}</span></div>`;
+      h += `<div class="${cls}" data-date="${ds}" onclick="App.clickDay('${ds}')"><div class="cal-day-pill"><span class="cal-num">${d}</span><span class="cal-lunar${isFest?' festival':''}">${lunar}</span></div></div>`;
     }
     grid.innerHTML = h;
     this.markCalDots();
@@ -722,7 +732,7 @@ const App = {
       const icon = a.type === 'birthday' ? '🎂' : '💝';
       const typeLabel = a.type === 'birthday' ? '生日' : '纪念日';
       const calLabel = a.calendar_type === 'lunar' ? '农历' : '阳历';
-      items += `<div class="event-item"><div class="event-indicator" style="background:var(--accent)"></div><div class="event-info"><div class="event-title">${icon} ${U.esc(a.title)}</div><div class="event-time">${typeLabel} · 每年${calLabel}${a.month}月${a.day}日</div></div><button class="btn btn-secondary btn-small" style="margin-left:8px" onclick="App.showAnniversaryModal(${a.id})">编辑</button><button class="btn btn-danger btn-small" onclick="App.delAnniversary(${a.id})">删除</button></div>`;
+      items += `<div class="event-item"><div class="event-indicator" style="background:var(--accent)"></div><div class="event-info"><div class="event-title">${icon} ${U.esc(a.title)}</div><div class="event-time">📅 全天 · ${typeLabel} · 每年${calLabel}${a.month}月${a.day}日</div></div><button class="btn btn-secondary btn-small" style="margin-left:8px" onclick="App.showAnniversaryModal(${a.id})">编辑</button><button class="btn btn-danger btn-small" onclick="App.delAnniversary(${a.id})">删除</button></div>`;
     });
 
     // 日程事件
@@ -842,13 +852,20 @@ const App = {
 
   async delAnniversary(id) { if(!confirm('确定删除此纪念日？')) return; await DB.del('anniversaries', id); U.toast('已删除'); this.renderCalGrid(); await this.loadCalEvents(); await this.loadAnniversaries(); },
 
-  // 日程弹窗（保留阳历/阴历切换）
-  showCalModal(eid) {
+  // 日程弹窗（支持阳历/阴历切换 + 编辑预填充）
+  async showCalModal(eid) {
     const isEdit = !!eid;
+    // 编辑模式：加载现有数据
+    let evData = null;
+    if (isEdit) {
+      const allEvs = await DB.getAll('calendar_events');
+      evData = allEvs.find(x => x.id === eid);
+    }
+
     const ov = U.showModal(`
       <div class="modal-title">${isEdit?'编辑事件':'新建事件'}</div>
-      <div class="form-group"><label class="form-label">标题</label><input class="form-input" id="ce-title"></div>
-      <div class="form-group"><label class="form-label">分类</label><select class="form-input" id="ce-cat">${['个人','工作','会议','生日','纪念日','截止日期','其他'].map(c=>`<option>${c}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">标题</label><input class="form-input" id="ce-title" value="${U.esc(evData?.title||'')}"></div>
+      <div class="form-group"><label class="form-label">分类</label><select class="form-input" id="ce-cat">${['个人','工作','会议','生日','纪念日','截止日期','其他'].map(c=>`<option${evData&&evData.category===c?' selected':''}>${c}</option>`).join('')}</select></div>
       <div class="form-group"><label class="form-label">日期类型</label>
         <div class="calendar-type-toggle" id="ce-type-toggle">
           <button class="active" data-type="solar" onclick="App.switchCalType('solar')">☀ 阳历</button>
@@ -863,14 +880,21 @@ const App = {
           <select class="form-input" id="ce-lunar-d" style="width:auto"></select>
         </div>
       </div>
-      <div class="form-group"><label class="form-label">开始时间</label><input class="form-input" id="ce-start-time" type="time" value="09:00"></div>
-      <div class="form-group"><label class="form-label">结束时间</label><input class="form-input" id="ce-end-time" type="time" value="10:00"></div>
-      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="ce-note"></div>
+      <div class="form-group"><label class="form-label">开始时间</label><input class="form-input" id="ce-start-time" type="time" value="${evData?evData.start_time.slice(11,16):'09:00'}"></div>
+      <div class="form-group"><label class="form-label">结束时间</label><input class="form-input" id="ce-end-time" type="time" value="${evData?evData.end_time.slice(11,16):'10:00'}"></div>
+      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="ce-note" value="${U.esc(evData?.note||'')}"></div>
       <div class="modal-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').remove()">取消</button><button class="btn btn-primary" id="ce-save">保存</button></div>
     `);
     this._calType = 'solar';
     const now = new Date();
-    document.getElementById('ce-date').value = U.dateStr(now);
+
+    // 预填充日期
+    if (evData) {
+      document.getElementById('ce-date').value = evData.start_time.slice(0, 10);
+    } else {
+      document.getElementById('ce-date').value = U.dateStr(now);
+    }
+
     this._updateLunarDaySelect();
     document.getElementById('ce-lunar-m').onchange = () => this._updateLunarDaySelect();
     document.getElementById('ce-save').onclick = async () => {
@@ -882,7 +906,7 @@ const App = {
         const sd=Lunar.lunarToSolar(ly,lm,ld,false); if(!sd||isNaN(sd.getTime())){U.toast('阴历日期转换失败');return;}
         dateStr=U.dateStr(sd);
       }
-      const data={title,category:document.getElementById('ce-cat').value,start_time:dateStr+'T'+(document.getElementById('ce-start-time').value||'09:00'),end_time:dateStr+'T'+(document.getElementById('ce-end-time').value||'10:00'),note:document.getElementById('ce-note').value,reminder_minutes:30,created_at:new Date().toISOString()};
+      const data={title,category:document.getElementById('ce-cat').value,start_time:dateStr+'T'+(document.getElementById('ce-start-time').value||'09:00'),end_time:dateStr+'T'+(document.getElementById('ce-end-time').value||'10:00'),note:document.getElementById('ce-note').value,reminder_minutes:30,created_at:evData?evData.created_at:new Date().toISOString()};
       if(isEdit){data.id=eid;await DB.put('calendar_events',data);}else await DB.add('calendar_events',data);
       ov.remove();U.toast(isEdit?'已更新':'已创建');
       this.renderCalGrid();await this.loadCalEvents();
@@ -920,7 +944,7 @@ const App = {
       </div>
       <div class="chip-row"><span class="chip${!this.expCat?' active':''}" onclick="App.setCat(null)">全部</span>${U.categories.map(c=>`<span class="chip${c===this.expCat?' active':''}" onclick="App.setCat('${c}')"><span class="chip-dot" style="background:${U.getColor(c)}"></span>${c}</span>`).join('')}</div>
       <div class="card"><div class="card-header">支出明细 (${exps.length} 条)</div>
-        ${exps.length===0?'<div class="empty-state"><p>暂无记录</p></div>':exps.map(e=>`<div class="expense-item-row"><div class="expense-icon" style="background:${U.getColor(e.category)}">${U.getIcon(e.category)}</div><div class="expense-detail"><div class="cat">${U.esc(e.category)}${e.is_split?' 🔗':''}</div><div class="note">${U.fmtShort(e.date)} ${U.esc(e.note||'')}${e.split_total?' · 总¥'+e.split_total.toFixed(2):''}</div></div><div class="expense-amount">¥${e.amount.toFixed(2)}</div><button class="btn btn-secondary btn-small" onclick="App.showExpModal(${e.id})">编辑</button><button class="btn btn-danger btn-small" onclick="App.delExp(${e.id})">删除</button></div>`).join('')}
+        ${exps.length===0?'<div class="empty-state"><p>暂无记录</p></div>':exps.map(e=>`<div class="expense-item-row"><div class="expense-icon" style="background:${U.getColor(e.category)}">${U.getIcon(e.category)}</div><div class="expense-detail"><div class="cat">${U.esc(e.category)}${e.is_split?' 🔗':''}</div><div class="note">${U.fmtShort(e.date)} ${U.esc(e.note||'')}${e.split_total?' · 总¥'+e.split_total.toFixed(2):''}</div></div><div class="expense-amount">¥${e.amount.toFixed(2)}</div>${!e.is_split?`<button class="btn btn-secondary btn-small" style="color:var(--primary);border-color:var(--primary-light)" onclick="App.showExpModalWithSplit(${e.id})">分账</button>`:''}<button class="btn btn-secondary btn-small" onclick="App.showExpModal(${e.id})">编辑</button><button class="btn btn-danger btn-small" onclick="App.delExp(${e.id})">删除</button></div>`).join('')}
       </div>
       <div id="aa-card-container"></div>`;
   },
@@ -1075,6 +1099,13 @@ const App = {
 
   async setPeriod(p){this.expPeriod=p;await this.navTo('expenses');},
   async setCat(c){this.expCat=c;await this.navTo('expenses');},
+  // 快捷分账：打开已记录支出并自动开启分账模式
+  async showExpModalWithSplit(id){
+    await this.showExpModal(id);
+    this.toggleSplit('on');
+    this._updateSplitSummary();
+  },
+
   async delExp(id){
     if(!confirm('确定删除？'))return;
     // 联动删除关联的分账记录（应收）
@@ -1094,16 +1125,26 @@ const App = {
     await DB.del('expenses',id);U.toast('已删除');await this.navTo('expenses');
   },
 
-  // 新版分账弹窗
-  showExpModal(eid) {
+  // 新版分账弹窗（支持编辑预填充）
+  async showExpModal(eid) {
     const isEdit=!!eid;
     this._splitSelected={}; // {name: shares} 分账人→份数
+
+    // 编辑模式：加载现有数据
+    let evData=null;
+    if(isEdit){const all=await DB.getAll('expenses');evData=all.find(x=>x.id===eid);}
+
+    const defCat=evData?evData.category:'餐饮';
+    const defAmt=evData?(evData.split_total||evData.amount):'';
+    const defDate=evData?evData.date:U.todayStr();
+    const defNote=evData?evData.note||'':'';
+
     const ov=U.showModal(`
       <div class="modal-title">${isEdit?'编辑支出':'记一笔'}</div>
-      <div class="form-group"><label class="form-label">金额 ¥</label><input class="form-input" type="number" step="0.01" id="ex-amount" placeholder="0.00"></div>
-      <div class="form-group"><label class="form-label">分类</label><div style="display:flex;gap:6px;flex-wrap:wrap" id="ex-cats">${U.categories.map(c=>`<span style="padding:6px 12px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid var(--border)" data-cat="${c}" onclick="App.pickCat('${c}')">${U.getIcon(c)} ${c}</span>`).join('')}</div><input type="hidden" id="ex-cat-val" value="餐饮"></div>
-      <div class="form-group"><label class="form-label">日期</label><input class="form-input" type="date" id="ex-date" value="${U.todayStr()}"></div>
-      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="ex-note" placeholder="可选"></div>
+      <div class="form-group"><label class="form-label">金额 ¥</label><input class="form-input" type="number" step="0.01" id="ex-amount" value="${defAmt}" placeholder="0.00"></div>
+      <div class="form-group"><label class="form-label">分类</label><div style="display:flex;gap:6px;flex-wrap:wrap" id="ex-cats">${U.categories.map(c=>`<span style="padding:6px 12px;border-radius:14px;font-size:12px;cursor:pointer;border:1px solid var(--border)" data-cat="${c}" onclick="App.pickCat('${c}')">${U.getIcon(c)} ${c}</span>`).join('')}</div><input type="hidden" id="ex-cat-val" value="${defCat}"></div>
+      <div class="form-group"><label class="form-label">日期</label><input class="form-input" type="date" id="ex-date" value="${defDate}"></div>
+      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="ex-note" value="${U.esc(defNote)}" placeholder="可选"></div>
 
       <!-- 分账开关 -->
       <div class="form-group"><label class="form-label">分账模式</label>
@@ -1122,7 +1163,7 @@ const App = {
     `);
 
     this._splitMode=false;
-    this.pickCat('餐饮');
+    this.pickCat(defCat);
 
     // 渲染分账人列表
     this._renderSplitPeopleList();
@@ -1152,7 +1193,7 @@ const App = {
         note:document.getElementById('ex-note').value,
         is_split:this._splitMode&&Object.keys(this._splitSelected).length>0,
         split_total:splitTotal,
-        created_at:new Date().toISOString()
+        created_at:evData?evData.created_at:new Date().toISOString()
       };
       let expId = eid;
       if(isEdit){data.id=eid;await DB.put('expenses',data);}else{expId=await DB.add('expenses',data);}
@@ -1582,7 +1623,344 @@ const App = {
   },
 
   // ═══════════ 设置 ═══════════
-  renderSettings(){
+  // ═══════════ 订阅管理 ═══════════
+  // 预设订阅模板
+  _subTemplates: [
+    // 音乐
+    {name:'QQ音乐',icon:'🐧',category:'音乐',cycle:'monthly',amount:15},
+    {name:'网易云音乐',icon:'☁️',category:'音乐',cycle:'monthly',amount:15},
+    {name:'Spotify',icon:'🟢',category:'音乐',cycle:'monthly',amount:10.99,currency:'USD'},
+    {name:'Apple Music',icon:'🍎',category:'音乐',cycle:'monthly',amount:11},
+    // 视频
+    {name:'芒果TV',icon:'🥭',category:'视频',cycle:'monthly',amount:25},
+    {name:'腾讯视频',icon:'🎬',category:'视频',cycle:'monthly',amount:30},
+    {name:'爱奇艺',icon:'🥝',category:'视频',cycle:'monthly',amount:30},
+    {name:'优酷',icon:'▶️',category:'视频',cycle:'monthly',amount:25},
+    {name:'Netflix',icon:'🔴',category:'视频',cycle:'monthly',amount:15.49,currency:'USD'},
+    {name:'Disney+',icon:'🏰',category:'视频',cycle:'monthly',amount:7.99,currency:'USD'},
+    {name:'YouTube Premium',icon:'▶️',category:'视频',cycle:'monthly',amount:13.99,currency:'USD'},
+    {name:'B站大会员',icon:'📺',category:'视频',cycle:'yearly',amount:168},
+    // AI 订阅
+    {name:'ChatGPT Plus',icon:'🧠',category:'AI',cycle:'monthly',amount:20,currency:'USD'},
+    {name:'Claude Pro',icon:'✴️',category:'AI',cycle:'monthly',amount:20,currency:'USD'},
+    {name:'GitHub Copilot',icon:'🐙',category:'AI',cycle:'monthly',amount:10,currency:'USD'},
+    {name:'Midjourney',icon:'🎨',category:'AI',cycle:'monthly',amount:10,currency:'USD'},
+    // 云服务
+    {name:'Apple One',icon:'',category:'云服务',cycle:'monthly',amount:108},
+    {name:'iCloud+',icon:'☁️',category:'云服务',cycle:'monthly',amount:6},
+  ],
+
+  _cycleLabels: { weekly:'周', monthly:'月', quarterly:'季', yearly:'年' },
+  _cycleMult: { weekly: 4.33, monthly: 1, quarterly: 1/3, yearly: 1/12 },
+
+  _nextPaymentDate(startDate, cycle, fromDate) {
+    if (!fromDate) return startDate; // initial
+    const [y, m, d] = fromDate.split('-').map(Number);
+    const dt = new Date(y, m - 1, d); // local-time safe
+    switch(cycle) {
+      case 'weekly': dt.setDate(dt.getDate() + 7); break;
+      case 'monthly': dt.setMonth(dt.getMonth() + 1); break;
+      case 'quarterly': dt.setMonth(dt.getMonth() + 3); break;
+      case 'yearly': dt.setFullYear(dt.getFullYear() + 1); break;
+    }
+    const y2 = dt.getFullYear();
+    const m2 = String(dt.getMonth() + 1).padStart(2, '0');
+    const d2 = String(dt.getDate()).padStart(2, '0');
+    return `${y2}-${m2}-${d2}`;
+  },
+
+  // 从起始日期按周期递推到 >= 今天的最近续费日
+  _calcNextPaymentFrom(startDate, cycle) {
+    const today = U.todayStr();
+    let d = startDate;
+    let safety = 0;
+    while (d <= today && safety < 500) {
+      d = this._nextPaymentDate(startDate, cycle, d);
+      safety++;
+    }
+    return d;
+  },
+
+  // 回填从起始日到今天的全部历史账单
+  async _backfillSubPayments(startDate, cycle, amount, name, category) {
+    const today = U.todayStr();
+    const catMap = { '音乐':'娱乐', '视频':'娱乐', 'AI':'教育', '云服务':'其他' };
+    let d = startDate;
+    let safety = 0;
+    let count = 0;
+    while (d <= today && safety < 500) {
+      await DB.add('expenses', {
+        amount, category: catMap[category] || '其他', date: d,
+        note: '自动: ' + name + ' (' + cycle + ')',
+        is_split: false, split_total: null, created_at: new Date().toISOString()
+      });
+      count++;
+      d = this._nextPaymentDate(startDate, cycle, d);
+      safety++;
+    }
+    return count;
+  },
+
+  _calcMonthlyAvg(subs) {
+    let total = 0;
+    subs.forEach(s => {
+      const mult = this._cycleMult[s.cycle] || 1;
+      total += (s.amount||0) * mult;
+    });
+    return total;
+  },
+
+  async renderSubscriptions(){
+    const [subs, wallets] = await Promise.all([
+      DB.getAll('subscriptions'),
+      DB.getAll('api_wallets')
+    ]);
+    const now = new Date();
+    const todayStr = U.todayStr();
+    const monthlyAvg = this._calcMonthlyAvg(subs);
+    const dueThisWeek = subs.filter(s => s.next_payment && s.next_payment <= U.dateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate()+7)) && s.next_payment >= todayStr);
+    const catIcons = { '音乐':'🎵', '视频':'📺', 'AI':'🤖', '云服务':'☁️', '其他':'📦' };
+
+    return `
+      <div class="page-title">订阅管理</div>
+
+      <!-- 月度概览 -->
+      <div class="card sub-overview">
+        <div class="overview-row">
+          <div class="overview-item"><div class="ov-num">¥${monthlyAvg.toFixed(0)}</div><div class="ov-label">月均订阅支出</div></div>
+          <div class="overview-item"><div class="ov-num">${subs.length}</div><div class="ov-label">订阅总数</div></div>
+          <div class="overview-item"><div class="ov-num">${dueThisWeek.length}</div><div class="ov-label">本周待付</div></div>
+          <div class="overview-item"><div class="ov-num">¥${dueThisWeek.reduce((s,x)=>s+(x.amount||0),0).toFixed(0)}</div><div class="ov-label">待付金额</div></div>
+        </div>
+      </div>
+
+      <!-- 订阅列表 -->
+      <div class="card">
+        <div class="card-header">💳 订阅列表 (${subs.length})</div>
+        ${subs.length===0?'<div class="empty-state"><p>还没有订阅，从下方模板或手动添加</p></div>':subs.map(s=>{
+          const isDue = s.next_payment && s.next_payment <= todayStr;
+          const showDue = isDue && !s.auto_renew; // 仅手动订阅显示到期
+          const catIcon = catIcons[s.category] || '📦';
+          return`<div class="sub-item${showDue?' due':''}">
+            <span class="sub-icon">${s.icon||catIcon}</span>
+            <div class="sub-info">
+              <div class="sub-name">${U.esc(s.name)} ${s.auto_renew?'🔄':''}</div>
+              <div class="sub-detail">${s.category||''} · ¥${s.amount} / ${this._cycleLabels[s.cycle]||s.cycle} · 下次 ${s.next_payment||'未设'}${showDue?' ⚠️ 已到期':''}</div>
+            </div>
+            <div class="sub-actions">
+              ${showDue ? `<button class="btn btn-primary btn-small" onclick="App.confirmSubPayment(${s.id})">确认付款</button>` : ''}
+              <button class="btn btn-secondary btn-small" onclick="App.showSubModal(${s.id})">编辑</button>
+              <button class="btn btn-danger btn-small" onclick="App.delSubscription(${s.id})">🗑</button>
+            </div>
+          </div>`;
+        }).join('')}
+        <div style="display:flex;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--bg-secondary);flex-wrap:wrap">
+          <button class="btn btn-primary btn-small" onclick="App.showSubModal()">+ 自定义订阅</button>
+          <button class="btn btn-secondary btn-small" onclick="App.showSubTemplatePicker()">📋 从模板添加</button>
+        </div>
+      </div>
+
+      <!-- API 钱包 -->
+      <div class="card">
+        <div class="card-header">💰 API 钱包余额</div>
+        ${wallets.length===0?'<div class="empty-state"><p>还没有 API 钱包，添加一个吧</p></div>':wallets.map(w=>`
+          <div class="sub-item">
+            <span class="sub-icon">🔑</span>
+            <div class="sub-info">
+              <div class="sub-name">${U.esc(w.platform)}</div>
+              <div class="sub-detail">余额: ${w.currency||'USD'} ${(w.balance||0).toFixed(2)} · 更新于 ${(w.updated_at||'').slice(0,10)}</div>
+            </div>
+            <div class="sub-actions">
+              <button class="btn btn-secondary btn-small" onclick="App.showWalletModal(${w.id})">更新</button>
+              <button class="btn btn-danger btn-small" onclick="App.delWallet(${w.id})">🗑</button>
+            </div>
+          </div>`).join('')}
+        <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--bg-secondary)">
+          <button class="btn btn-primary btn-small" onclick="App.showWalletModal()">+ 添加钱包</button>
+        </div>
+      </div>`;
+  },
+
+  // 确认手动订阅付款
+  async confirmSubPayment(id){
+    const subs=await DB.getAll('subscriptions');
+    const s=subs.find(x=>x.id===id);
+    if(!s)return;
+    // 创建支出记录
+    await DB.add('expenses',{
+      amount:s.amount, category:s.category==='AI'?'教育':s.category==='音乐'?'娱乐':s.category==='视频'?'娱乐':'其他',
+      date:s.next_payment||U.todayStr(), note:'订阅: '+s.name+' ('+s.cycle+')',
+      is_split:false, split_total:null, created_at:new Date().toISOString()
+    });
+    // 更新 next_payment
+    const next=this._nextPaymentDate(s.start_date, s.cycle, s.next_payment);
+    await DB.put('subscriptions',{...s, next_payment:next});
+    U.toast('已计入支出 · 下次付款日: '+next);
+    await this.navTo('subscriptions');
+  },
+
+  // 订阅弹窗
+  async showSubModal(id, templateData){
+    const isEdit=!!id;
+    let sData=templateData||null;
+    if(!sData&&isEdit){const all=await DB.getAll('subscriptions');sData=all.find(x=>x.id===id);}
+    const ov=U.showModal(`
+      <div class="modal-title">${isEdit?'编辑订阅':'新建订阅'}</div>
+      <div class="form-group"><label class="form-label">图标</label><input class="form-input" id="sub-icon" value="${U.esc(sData?.icon||'📦')}" placeholder="📦"></div>
+      <div class="form-group"><label class="form-label">名称</label><input class="form-input" id="sub-name" value="${U.esc(sData?.name||'')}" placeholder="例如：QQ音乐"></div>
+      <div class="form-group"><label class="form-label">分类</label><select class="form-input" id="sub-cat">${['音乐','视频','AI','云服务','其他'].map(c=>`<option${sData&&sData.category===c?' selected':''}>${c}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">金额 ¥</label><input class="form-input" type="number" step="0.01" id="sub-amount" value="${sData?.amount||''}" placeholder="0.00"></div>
+      <div class="form-group"><label class="form-label">周期</label><select class="form-input" id="sub-cycle">${Object.entries(this._cycleLabels).map(([k,v])=>`<option value="${k}"${(sData?sData.cycle:null)===k||(!sData&&k==='monthly')?' selected':''}>${v}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">起始日期</label><input class="form-input" type="date" id="sub-start" value="${sData?.start_date||U.todayStr()}"></div>
+      <div class="form-group"><label class="form-label">自动计入</label>
+        <div class="split-toggle" id="sub-auto">
+          <button class="${(!sData||sData.auto_renew!==0)?'active':''}" data-v="1" onclick="document.querySelectorAll('#sub-auto button').forEach(b=>b.classList.toggle('active',b.dataset.v==='1'))">🔄 自动</button>
+          <button class="${(sData&&sData.auto_renew===0)?'active':''}" data-v="0" onclick="document.querySelectorAll('#sub-auto button').forEach(b=>b.classList.toggle('active',b.dataset.v==='0'))">👆 手动</button>
+        </div>
+      </div>
+      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="sub-note" value="${U.esc(sData?.note||'')}"></div>
+      <div class="modal-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').remove()">取消</button><button class="btn btn-primary" id="sub-save">保存</button></div>
+    `);
+    document.getElementById('sub-save').onclick=async()=>{
+      const name=document.getElementById('sub-name').value.trim();if(!name)return;
+      const amount=parseFloat(document.getElementById('sub-amount').value)||0;
+      const cycle=document.getElementById('sub-cycle').value;
+      const startDate=document.getElementById('sub-start').value;
+      const autoBtn=document.querySelector('#sub-auto button.active');
+      const autoRenew=autoBtn?parseInt(autoBtn.dataset.v):1;
+      const cat=document.getElementById('sub-cat').value;
+      // 自动订阅：智能计算下一次续费日 + 回填历史账单
+      let nextPay=startDate;
+      let backfilled=0;
+      if(autoRenew){
+        nextPay=this._calcNextPaymentFrom(startDate,cycle);
+        if(!isEdit){
+          backfilled=await this._backfillSubPayments(startDate,cycle,amount,name,cat);
+        }else if(sData&&(sData.start_date!==startDate||sData.cycle!==cycle)){
+          // 编辑改了起始日或周期：重算 next_payment 并补缺失账单
+          backfilled=await this._backfillSubPayments(startDate,cycle,amount,name,cat);
+        }
+      }else{
+        // 手动订阅：沿用原逻辑
+        nextPay=this._nextPaymentDate(startDate,cycle,sData&&sData.start_date===startDate?sData.next_payment:null)||startDate;
+      }
+      const data={
+        name,icon:document.getElementById('sub-icon').value,category:cat,
+        amount,cycle,start_date:startDate,next_payment:nextPay,
+        auto_renew:autoRenew,note:document.getElementById('sub-note').value,
+        created_at:sData?sData.created_at:new Date().toISOString()
+      };
+      if(isEdit){data.id=id;await DB.put('subscriptions',data);}else await DB.add('subscriptions',data);
+      ov.remove();
+      U.toast((isEdit?'已更新':'已创建')+(backfilled>0?' · 已回填'+backfilled+'笔账单':''));
+      await this.navTo('subscriptions');
+    };
+  },
+
+  // 模板选择器
+  showSubTemplatePicker(){
+    const ov=U.showModal(`
+      <div class="modal-title">📋 选择订阅模板</div>
+      <div style="max-height:420px;overflow-y:auto">
+        ${this._subTemplates.map((t,i)=>`<div class="sub-item" style="cursor:pointer" onclick="App.addSubFromTemplate(${i})">
+          <span class="sub-icon">${t.icon||'📦'}</span>
+          <div class="sub-info"><div class="sub-name">${t.name}</div><div class="sub-detail">${t.category||''} · ${t.currency||'¥'}${t.amount} / ${this._cycleLabels[t.cycle]||t.cycle}</div></div>
+          <span style="color:var(--primary);font-size:16px">+</span>
+        </div>`).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').remove()">关闭</button></div>
+    `);
+    // 把 ov 存到临时变量供 addSubFromTemplate 使用
+    this._templateOv = ov;
+  },
+
+  async addSubFromTemplate(idx){
+    const t=this._subTemplates[idx];if(!t)return;
+    if(this._templateOv)this._templateOv.remove();
+    // 打开编辑弹窗，预填模板数据
+    this.showSubModal(null, t);
+  },
+
+  async delSubscription(id){
+    if(!confirm('确定删除此订阅？'))return;
+    const subs=await DB.getAll('subscriptions');
+    const s=subs.find(x=>x.id===id);
+    // 联动删除关联的支出记录
+    if(s){
+      const exps=await DB.getAll('expenses');
+      const keywords=[s.name,'订阅: '+s.name,'自动: '+s.name];
+      for(const e of exps){if(keywords.some(k=>e.note&&e.note.includes(k)))await DB.del('expenses',e.id);}
+    }
+    await DB.del('subscriptions',id);U.toast('已删除');
+    await this.navTo('subscriptions');
+  },
+
+  // API 钱包弹窗
+  async showWalletModal(id){
+    const isEdit=!!id;
+    let wData=null;
+    if(isEdit){const all=await DB.getAll('api_wallets');wData=all.find(x=>x.id===id);}
+    const ov=U.showModal(`
+      <div class="modal-title">${isEdit?'更新钱包':'添加 API 钱包'}</div>
+      <div class="form-group"><label class="form-label">平台名称</label><select class="form-input" id="wal-platform" onchange="App.walletPlatformChange()">
+        ${['OpenAI','Claude (Anthropic)','DeepSeek','豆包 (字节)','通义千问 (阿里)','文心一言 (百度)','Kimi (月之暗面)','智谱清言','Google AI','其他'].map(p=>`<option${wData&&wData.platform===p?' selected':''}>${p}</option>`).join('')}
+      </select></div>
+      <div class="form-group"><label class="form-label">当前余额</label><input class="form-input" type="number" step="0.01" id="wal-balance" value="${wData?.balance||''}" placeholder="0.00"></div>
+      <div class="form-group"><label class="form-label">币种</label><select class="form-input" id="wal-currency">${isEdit?['USD','CNY'].map(c=>`<option${wData&&wData.currency===c?' selected':''}>${c}</option>`).join(''):`<option value="USD">USD</option><option value="CNY">CNY</option>`}</select></div>
+      <div class="form-group"><label class="form-label">备注</label><input class="form-input" id="wal-note" value="${U.esc(wData?.note||'')}"></div>
+      <div class="modal-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').remove()">取消</button><button class="btn btn-primary" id="wal-save">保存</button></div>
+    `);
+    document.getElementById('wal-save').onclick=async()=>{
+      const platform=document.getElementById('wal-platform').value;
+      const balance=parseFloat(document.getElementById('wal-balance').value)||0;
+      const data={platform,balance,currency:document.getElementById('wal-currency').value,note:document.getElementById('wal-note').value,updated_at:new Date().toISOString()};
+      if(isEdit){data.id=id;await DB.put('api_wallets',data);}else await DB.add('api_wallets',data);
+      ov.remove();U.toast(isEdit?'已更新':'已创建');
+      await this.navTo('subscriptions');
+    };
+  },
+
+  async delWallet(id){if(!confirm('确定删除？'))return;await DB.del('api_wallets',id);U.toast('已删除');await this.navTo('subscriptions');},
+
+  // 根据平台自动切换币种
+  walletPlatformChange(){
+    const plat=document.getElementById('wal-platform')?.value;
+    const cur=document.getElementById('wal-currency');
+    if(!plat||!cur)return;
+    const cnyPlatforms=['DeepSeek','豆包 (字节)','通义千问 (阿里)','文心一言 (百度)','Kimi (月之暗面)','智谱清言'];
+    cur.value=cnyPlatforms.includes(plat)?'CNY':'USD';
+  },
+
+  // 启动时检查订阅到期
+  async checkSubscriptions(){
+    const subs=await DB.getAll('subscriptions');
+    const today=U.todayStr();
+    let autoAdded=0;
+    for(const s of subs){
+      if(!s.next_payment||s.next_payment>today)continue;
+      if(s.auto_renew){
+        // 自动计入支出
+        const catMap={音乐:'娱乐',视频:'娱乐',AI:'教育',云服务:'其他'};
+        await DB.add('expenses',{
+          amount:s.amount,category:catMap[s.category]||'其他',date:s.next_payment,
+          note:'自动: '+s.name+' ('+s.cycle+')',
+          is_split:false,split_total:null,created_at:new Date().toISOString()
+        });
+        // 递推 next_payment
+        const next=this._nextPaymentDate(s.start_date,s.cycle,s.next_payment);
+        await DB.put('subscriptions',{...s,next_payment:next});
+        autoAdded++;
+      }
+    }
+    if(autoAdded>0)console.log('自动计入 '+autoAdded+' 笔订阅支出');
+  },
+
+  // ═══════════ 设置 ═══════════
+  async renderSettings(){
+    const splitPeople = SplitPeople.getAll();
+    const anniversaries = await DB.getAll('anniversaries');
+    const typeLabels = { birthday: '🎂 生日', memorial: '💝 纪念日' };
+
     return `
       <div class="page-title">设置</div>
       <div class="card">
@@ -1597,11 +1975,72 @@ const App = {
           </div>`;
         }).join('')}</div>
       </div>
+
+      <!-- 分账人列表 -->
+      <div class="card">
+        <div class="card-header">👥 分账人列表 (${splitPeople.length}) <span class="setting-list-toggle" onclick="App.toggleSettingList('split-people-list', this)">${splitPeople.length>0?'收起 ▲':''}</span></div>
+        <div class="setting-list-wrap" id="split-people-list">
+        ${splitPeople.length===0?'<div class="empty-state"><p>暂无分账人</p></div>':splitPeople.map(name=>`
+          <div class="setting-item"><div class="setting-left">${U.esc(name)}</div>
+            <button class="btn btn-danger btn-small" onclick="App.removeSplitPerson('${U.escJS(name)}')">🗑 删除</button>
+          </div>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--bg-secondary)">
+          <input class="form-input" id="new-split-person" placeholder="输入新分账人姓名" style="flex:1;font-size:13px">
+          <button class="btn btn-primary btn-small" onclick="App.addSplitPerson()">+ 添加</button>
+        </div>
+      </div>
+
+      <!-- 纪念日列表 -->
+      <div class="card">
+        <div class="card-header">💝 纪念日列表 (${anniversaries.length}) <span class="setting-list-toggle" onclick="App.toggleSettingList('ann-list', this)">${anniversaries.length>0?'收起 ▲':''}</span></div>
+        <div class="setting-list-wrap" id="ann-list">
+        ${anniversaries.length===0?'<div class="empty-state"><p>暂无纪念日</p></div>':anniversaries.map(a=>{
+          const calLabel = a.calendar_type==='lunar'?'农历':'阳历';
+          return`<div class="setting-item">
+            <div class="setting-left">${a.type==='birthday'?'🎂':'💝'} ${U.esc(a.title)} <span style="font-size:11px;color:var(--text-tertiary);margin-left:6px">${typeLabels[a.type]||''} · ${calLabel}${a.month}/${a.day}</span></div>
+            <div style="display:flex;gap:4px">
+              <button class="btn btn-secondary btn-small" onclick="App.showAnniversaryModal(${a.id})">编辑</button>
+              <button class="btn btn-danger btn-small" onclick="App.delAnniversary(${a.id});setTimeout(()=>App.navTo('settings'),300)">🗑</button>
+            </div>
+          </div>`;
+        }).join('')}
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--bg-secondary)">
+          <button class="btn btn-primary btn-small" onclick="App.showAnniversaryModal()">+ 新建纪念日</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="setting-item"><div class="setting-left"><span>📤</span> 导出支出数据 (CSV)</div><span class="setting-right" onclick="App.exportCSV()">导出 ›</span></div>
         <div class="setting-item"><div class="setting-left"><span>📥</span> 导入支出数据 (CSV)</div><span class="setting-right" onclick="App.importCSV()">导入 ›</span></div>
-        <div class="setting-item" style="border-bottom:none"><div class="setting-left"><span>ℹ️</span> 关于 Zaaach's Planner</div><span class="setting-right" onclick="alert('Zaaach\\'s Planner v3.2.0\\n\\n个人事件管理 · 简洁高效\\n\\n完全离线 · 数据仅存储在浏览器中\\n无广告 · 无数据收集\\n\\n新增: 趋势折线图 + 饼图悬浮提示 + 长期规划升级 + 盈余系统\\n技术: IndexedDB + Canvas + 纯前端')">v3.2.0 ›</span></div>
+        <div class="setting-item" style="border-bottom:none"><div class="setting-left"><span>ℹ️</span> 关于 Zaaach's Planner</div><span class="setting-right" onclick="alert('Zaaach\\'s Planner v3.3.0\\n\\n个人事件管理 · 简洁高效\\n\\n完全离线 · 数据仅存储在浏览器中\\n无广告 · 无数据收集\\n\\n新增: 订阅管理 + Apple日历 + 国产AI + 列表管理\\n技术: IndexedDB + Canvas + 纯前端')">v3.3.0 ›</span></div>
       </div>`;
+  },
+
+  // 设置页列表折叠/展开
+  toggleSettingList(id, btn){
+    const el=document.getElementById(id);
+    if(!el)return;
+    const isCollapsed=el.classList.toggle('collapsed');
+    btn.textContent=isCollapsed?'展开 ▼':'收起 ▲';
+  },
+
+  // 分账人管理（从设置页调用）
+  addSplitPerson(){
+    const inp=document.getElementById('new-split-person');
+    const name=(inp?.value||'').trim();
+    if(!name)return;
+    SplitPeople.add(name);
+    U.toast('已添加 '+name);
+    this.navTo('settings');
+  },
+  removeSplitPerson(name){
+    if(!confirm('确定删除分账人 '+name+'？'))return;
+    const list=SplitPeople.getAll().filter(p=>p!==name);
+    SplitPeople.save(list);
+    U.toast('已删除 '+name);
+    this.navTo('settings');
   },
 
   async exportCSV(){
