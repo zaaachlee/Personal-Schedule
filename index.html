@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zaaach's Planner</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app-container">
+  <!-- ═══════════ 左侧导航 ═══════════ -->
+  <nav class="sidebar">
+    <div class="sidebar-brand"><span class="brand-icon">📋</span><span class="brand-name">Zaaach's Planner</span></div>
+    <div class="nav-items">
+      <button class="nav-btn active" data-page="today"><span class="nav-icon">📅</span><span class="nav-label">今日</span></button>
+      <button class="nav-btn" data-page="calendar"><span class="nav-icon">📆</span><span class="nav-label">日程</span></button>
+      <button class="nav-btn" data-page="expenses"><span class="nav-icon">💰</span><span class="nav-label">记账</span></button>
+      <button class="nav-btn" data-page="plans"><span class="nav-icon">🎯</span><span class="nav-label">规划</span></button>
+      <button class="nav-btn" data-page="settings"><span class="nav-icon">⚙️</span><span class="nav-label">设置</span></button>
+    </div>
+    <div class="sidebar-footer"><span class="version-text">v3.2.0 · 离线可用</span></div>
+  </nav>
+
+  <!-- ═══════════ 主内容区 ═══════════ -->
+  <main class="main-area">
+    <div class="page-container" id="page-container"></div>
+  </main>
+</div>
+
+<!-- 弹窗容器 -->
+<div id="modal-container"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
