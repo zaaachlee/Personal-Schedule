@@ -1,0 +1,14 @@
+{
+  "name": "Zaaach's Planner",
+  "short_name": "ZP",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#EDF2F7",
+  "theme_color": "#6B8FA8",
+  "description": "个人事件管理：日程、记账、规划",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ],
+  "lang": "zh-CN"
+}
